@@ -145,8 +145,8 @@ Follow these steps in order. It takes about 5 minutes.
 ### Step 1: Clone the Repository
 
 ```bash
-git clone https://github.com/Prapannacodes/flagguard.git
-cd flagguard
+git clone https://github.com/Prapannacodes/Flag-Guard.git
+cd Flag-Guard
 ```
 
 ### Step 2: Start Self-Hosted Flagsmith with Docker Compose
