@@ -231,6 +231,18 @@ export function RollbackPage() {
             </button>
           </div>
 
+          {(rollbackPreview.useV2Versioning || rollbackPreview.v2BlockedReason) && (
+            <div className="banner banner-error">
+              <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+                <Icon name="alert" size={16} />
+                <span>
+                  {rollbackPreview.v2BlockedReason ||
+                    `Target environment '${rollbackPreview.targetEnvironment?.name}' uses Flagsmith Feature Versioning v2. Direct v1 rollbacks are blocked.`}
+                </span>
+              </div>
+            </div>
+          )}
+
           {rollbackPreview.conflicts?.length > 0 && (
             <div className="banner banner-warning" style={{ flexDirection: 'column', alignItems: 'stretch' }}>
               <div style={{ display: 'flex', gap: '8px', alignItems: 'center', fontWeight: 600 }}>

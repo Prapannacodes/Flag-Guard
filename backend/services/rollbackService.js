@@ -139,6 +139,11 @@ export function createRollbackService({
 
     // Preview mode
     if (!confirm) {
+      const useV2Versioning = Boolean(liveTargetPayload.environment.useV2Versioning);
+      const v2BlockedReason = useV2Versioning
+        ? `Target environment '${snapshot.targetEnvironment.name}' uses Feature Versioning v2; direct v1 rollback writes are blocked to preserve the version graph.`
+        : null;
+
       await activityRecorder({
         actionType: 'rollback_preview',
         affectedEnvironment: {
@@ -154,7 +159,8 @@ export function createRollbackService({
         details: {
           changesCount: changesRequired.length,
           conflictsCount: conflicts.length,
-          blockedCount: blockedItems.length
+          blockedCount: blockedItems.length,
+          useV2Versioning
         }
       });
 
@@ -164,10 +170,13 @@ export function createRollbackService({
         snapshotTimestamp: snapshot.snapshotTimestamp,
         targetEnvironment: {
           ...snapshot.targetEnvironment,
-          isProtected: targetIsProtected
+          isProtected: targetIsProtected,
+          useV2Versioning
         },
+        useV2Versioning,
+        v2BlockedReason,
         currentTargetStateHash,
-        canApply: blockedItems.length === 0,
+        canApply: !useV2Versioning && blockedItems.length === 0,
         requiresConflictAcknowledgement: conflicts.length > 0,
         requiresProtectedConfirmation: targetIsProtected,
         changesRequired,

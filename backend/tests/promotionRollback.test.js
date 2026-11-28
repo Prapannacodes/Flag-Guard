@@ -667,3 +667,63 @@ test('4, 9, 10, 11, 12. Missing snapshot, successful verified rollback, conflict
     server.close();
   }
 });
+
+test('Feature Versioning v2 target environments are flagged and blocked during promotion preview and rollback preview', async () => {
+  const { app, stores, flagsmith, promotionService, promoterCookie, csrf } = buildHarness();
+  const { server, baseUrl } = await startServer(app);
+
+  try {
+    // Capture a valid snapshot before v2 versioning is enabled on Production
+    const snap = await stores.snapshotModel.create({
+      projectId: 1,
+      projectName: 'Demo',
+      targetEnvironment: { envId: 3, name: 'Production', stage: 'production', useV2Versioning: false },
+      capturedFeatures: [
+        {
+          featureId: 10,
+          featureName: 'new_payment',
+          featureType: 'STANDARD',
+          featureStateId: 201,
+          enabled: false,
+          featureStateValue: 'v1',
+          multivariateValues: []
+        }
+      ],
+      flagCount: 1,
+      stateHash: 'abc123',
+      snapshotTimestamp: new Date(),
+      operationType: 'manual',
+      capturedBy: '507f1f77bcf86cd799439051'
+    });
+
+    // Enable Feature Versioning v2 on Production target
+    flagsmith.state.envs[1].use_v2_feature_versioning = true;
+
+    const promoPreviewRes = await fetch(`${baseUrl}/api/promotions/preview`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: promoterCookie, 'X-CSRF-Token': csrf },
+      body: JSON.stringify({ sourceEnvId: '2', targetEnvId: '3', flagNames: ['new_payment'] })
+    });
+    const promoPreviewJson = await promoPreviewRes.json();
+    assert.equal(promoPreviewRes.status, 200);
+    assert.equal(promoPreviewJson.data.targetEnvironment.useV2Versioning, true);
+    assert.equal(promoPreviewJson.data.canApply, false);
+    assert.match(promoPreviewJson.data.v2BlockedReason, /Feature Versioning v2/i);
+    assert.equal(promoPreviewJson.data.proposedChanges[0].validationStatus, 'blocked');
+
+    const rbPreviewRes = await fetch(`${baseUrl}/api/rollback/${snap._id}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: promoterCookie, 'X-CSRF-Token': csrf },
+      body: JSON.stringify({ confirm: false })
+    });
+    const rbPreviewJson = await rbPreviewRes.json();
+    assert.equal(rbPreviewRes.status, 200);
+    assert.equal(rbPreviewJson.data.useV2Versioning, true);
+    assert.equal(rbPreviewJson.data.targetEnvironment.useV2Versioning, true);
+    assert.equal(rbPreviewJson.data.canApply, false);
+    assert.match(rbPreviewJson.data.v2BlockedReason, /Feature Versioning v2/i);
+    assert.equal(promotionService !== undefined, true);
+  } finally {
+    server.close();
+  }
+});

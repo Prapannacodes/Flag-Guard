@@ -177,9 +177,9 @@ export function SettingsPage() {
             <strong>Organisation Settings → API Access</strong>, and configure <span className="mono">FLAGSMITH_API_KEY</span> in backend <span className="mono">.env</span>.
           </p>
           <pre className="code-block">
-{`docker-compose -f docker/flagsmith.docker-compose.yml up -d
-docker-compose -f docker/flagsmith.docker-compose.yml exec flagsmith flagsmith bootstrap
-# Flagsmith UI & API: http://localhost:8000`}
+{`docker compose --env-file .env -f docker/flagsmith.docker-compose.yml up -d
+docker compose --env-file .env -f docker/flagsmith.docker-compose.yml exec flagsmith flagsmith bootstrap
+# Flagsmith UI & API: http://127.0.0.1:8000`}
           </pre>
         </div>
       </div>

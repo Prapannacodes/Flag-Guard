@@ -1,17 +1,17 @@
 # Local self-hosted Open Source Flagsmith stack (matches official Flagsmith/flagsmith docker-compose.yml)
-# Usage:
-#   docker-compose -f docker/flagsmith.docker-compose.yml up -d
-#   docker-compose -f docker/flagsmith.docker-compose.yml exec flagsmith flagsmith bootstrap
-# Flagsmith UI & Management API will be available at http://localhost:8000
+# Usage (from repository root):
+#   docker compose --env-file .env -f docker/flagsmith.docker-compose.yml up -d
+#   docker compose --env-file .env -f docker/flagsmith.docker-compose.yml exec flagsmith flagsmith bootstrap
+# Flagsmith UI & Management API will be bound locally at http://127.0.0.1:8000
 
 x-flagsmith-env: &flagsmith-env
-  DATABASE_URL: postgresql://postgres:${FLAGSMITH_POSTGRES_PASSWORD:-flagsmith_local_pg}@postgres:5432/flagsmith
+  DATABASE_URL: postgresql://postgres:${FLAGSMITH_POSTGRES_PASSWORD:?Set FLAGSMITH_POSTGRES_PASSWORD in .env}@postgres:5432/flagsmith
   USE_POSTGRES_FOR_ANALYTICS: 'true'
   ENVIRONMENT: production
-  DJANGO_ALLOWED_HOSTS: '*'
+  DJANGO_ALLOWED_HOSTS: 'localhost,127.0.0.1'
   FLAGSMITH_DOMAIN: localhost:8000
-  DJANGO_SECRET_KEY: ${FLAGSMITH_DJANGO_SECRET_KEY:-replace-with-local-django-secret-key}
-  WAREHOUSE_CREDENTIALS_SECRET: ${FLAGSMITH_WAREHOUSE_SECRET:-replace-with-local-warehouse-secret}
+  DJANGO_SECRET_KEY: ${FLAGSMITH_DJANGO_SECRET_KEY:?Set FLAGSMITH_DJANGO_SECRET_KEY in .env}
+  WAREHOUSE_CREDENTIALS_SECRET: ${FLAGSMITH_WAREHOUSE_SECRET:?Set FLAGSMITH_WAREHOUSE_SECRET in .env}
   TASK_RUN_METHOD: TASK_PROCESSOR
   ALLOW_ADMIN_INITIATION_VIA_CLI: 'true'
   ADMIN_EMAIL: ${FLAGSMITH_ADMIN_EMAIL:-admin@flagguard.local}
@@ -24,7 +24,7 @@ services:
     restart: unless-stopped
     container_name: flagguard_flagsmith_postgres
     environment:
-      POSTGRES_PASSWORD: ${FLAGSMITH_POSTGRES_PASSWORD:-flagsmith_local_pg}
+      POSTGRES_PASSWORD: ${FLAGSMITH_POSTGRES_PASSWORD:?Set FLAGSMITH_POSTGRES_PASSWORD in .env}
       POSTGRES_DB: flagsmith
     volumes:
       - flagsmith_pgdata:/var/lib/postgresql/data
@@ -36,7 +36,7 @@ services:
       start_period: 15s
 
   migrate-db:
-    image: docker.flagsmith.com/flagsmith/flagsmith:latest
+    image: docker.flagsmith.com/flagsmith/flagsmith:2.295.2
     command: ['migrate']
     environment: *flagsmith-env
     depends_on:
@@ -44,25 +44,23 @@ services:
         condition: service_healthy
 
   flagsmith:
-    image: docker.flagsmith.com/flagsmith/flagsmith:latest
+    image: docker.flagsmith.com/flagsmith/flagsmith:2.295.2
     restart: unless-stopped
     container_name: flagguard_flagsmith_api
     command: ['serve']
     environment: *flagsmith-env
     ports:
-      - '8000:8000'
+      - '127.0.0.1:8000:8000'
     depends_on:
       migrate-db:
         condition: service_completed_successfully
 
   flagsmith-task-processor:
-    image: docker.flagsmith.com/flagsmith/flagsmith:latest
+    image: docker.flagsmith.com/flagsmith/flagsmith:2.295.2
     restart: unless-stopped
     container_name: flagguard_flagsmith_worker
     command: ['run-task-processor']
     environment: *flagsmith-env
-    ports:
-      - '8001:8000'
     depends_on:
       migrate-db:
         condition: service_completed_successfully

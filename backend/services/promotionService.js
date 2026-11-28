@@ -242,6 +242,10 @@ export function createPromotionService({
     const validChanges = proposedChanges.filter((c) => c.validationStatus === 'valid');
     const blockedChanges = proposedChanges.filter((c) => c.validationStatus === 'blocked');
     const noChangeItems = proposedChanges.filter((c) => c.validationStatus === 'no_change');
+    const targetUsesV2 = Boolean(targetPayload.environment.useV2Versioning);
+    const v2BlockedReason = targetUsesV2
+      ? `Target environment '${targetPayload.environment.name}' has Feature Versioning v2 enabled; direct v1 state updates are blocked to preserve version history.`
+      : null;
     const previewedAt = new Date();
 
     const promotionDoc = await promotionModel.create({
@@ -301,8 +305,9 @@ export function createPromotionService({
       },
       planHash,
       targetStateHash,
-      canApply: validChanges.length > 0,
-      hasBlockedChanges: blockedChanges.length > 0,
+      canApply: !targetUsesV2 && validChanges.length > 0,
+      hasBlockedChanges: targetUsesV2 || blockedChanges.length > 0,
+      v2BlockedReason,
       requiresProtectedConfirmation: targetIsProtected,
       summary: {
         totalSelected: proposedChanges.length,

@@ -129,7 +129,7 @@ test('Validation rejects malformed JSON and invalid payloads', async () => {
   }
 });
 
-test('Missing credentials, RBAC permissions, CSRF protection, and 501 stubs work properly', async () => {
+test('Missing credentials, expired sessions, RBAC permissions, CSRF protection, and upstream/404 handling work properly', async () => {
   const cfg = makeTestConfig();
   const usersById = new Map([
     [
@@ -728,4 +728,22 @@ test('Audit hardening: MongoDB disconnection returns 503 DATABASE_UNAVAILABLE an
   } finally {
     srv2.server.close();
   }
+});
+
+test('Seed helper skips missing or short passwords with clear reason messages', async () => {
+  const summary = await seedUsersFromEnv({
+    SEED_ADMIN_EMAIL: 'admin@flagguard.local',
+    SEED_ADMIN_PASSWORD: '',
+    SEED_PROMOTER_EMAIL: 'promoter@flagguard.local',
+    SEED_PROMOTER_PASSWORD: 'short',
+    SEED_VIEWER_EMAIL: 'viewer@flagguard.local',
+    SEED_VIEWER_PASSWORD: ''
+  });
+
+  assert.equal(summary.length, 3);
+  assert.equal(summary[0].status, 'skipped_missing_env');
+  assert.match(summary[0].reason, /SEED_ADMIN_PASSWORD/);
+  assert.equal(summary[1].status, 'skipped_password_too_short');
+  assert.match(summary[1].reason, /at least 8 characters/i);
+  assert.equal(summary[2].status, 'skipped_missing_env');
 });

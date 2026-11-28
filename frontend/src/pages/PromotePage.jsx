@@ -255,7 +255,7 @@ export function PromotePage({ prefill, onClearPrefill, onNavigate }) {
               >
                 {filteredEnvironments.map((env) => (
                   <option key={env.environmentId} value={String(env.environmentId)}>
-                    {env.name} {env.isProtected ? '(Protected)' : ''} ({env.projectName})
+                    {env.name} {env.isProtected ? '(Protected)' : ''} {env.useV2Versioning ? '(v2 Blocked)' : ''} ({env.projectName})
                   </option>
                 ))}
               </select>
@@ -319,6 +319,18 @@ export function PromotePage({ prefill, onClearPrefill, onNavigate }) {
               )}
             </div>
           </div>
+
+          {(preview.targetEnvironment?.useV2Versioning || preview.v2BlockedReason) && (
+            <div className="banner banner-error">
+              <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+                <Icon name="alert" size={15} />
+                <span>
+                  {preview.v2BlockedReason ||
+                    `Target environment '${preview.targetEnvironment?.name}' uses Flagsmith Feature Versioning v2. Direct v1 promotions are blocked.`}
+                </span>
+              </div>
+            </div>
+          )}
 
           <div className="banner banner-info">
             <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
@@ -456,9 +468,8 @@ export function PromotePage({ prefill, onClearPrefill, onNavigate }) {
 
           {executionResult.compensation?.attempted && (
             <div
-              className={`banner ${
-                executionResult.compensation.allCompensated ? 'banner-warning' : 'banner-error'
-              }`}
+              className={`banner ${executionResult.compensation.allCompensated ? 'banner-warning' : 'banner-error'
+                }`}
             >
               <div>
                 <strong>Partial Failure Compensation:</strong>{' '}
