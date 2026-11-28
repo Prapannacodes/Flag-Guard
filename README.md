@@ -1,255 +1,373 @@
 # FlagGuard
 
-**Detect configuration drift. Prevent unsafe releases.**
+**Spot feature flag drift early. Promote safely. Roll back fast.**
 
-Built for **Toggle Wars: The Flagsmith Experimentation Hackathon — Track 3 (Build on Open Source Flagsmith)**.
-
----
-
-## 1. Problem Statement
-
-Engineering teams using feature flags across **Development**, **Staging**, and **Production** routinely accumulate configuration drift:
-
-- Flags toggled on during testing in Development or Staging never match Production.
-- Remote configuration strings or multivariate A/B traffic splits drift silently without visibility.
-- Open-source Flagsmith ships core feature flagging, segments, and multivariate options, while governance workflows (cross-environment diffing, guarded promotions, pre-change snapshots, and safe multi-flag rollback) are either manual or gated behind enterprise tiers.
-- Manually copying values in a dashboard risks overwriting unintended flags, skipping verification, or breaking Production with no reliable rollback snapshot.
+FlagGuard is a developer tool built for **Toggle Wars: The Flagsmith Experimentation Hackathon — Track 3 (Build on Open Source Flagsmith)**. It connects to a real, self-hosted open-source Flagsmith instance to keep **Development**, **Staging**, and **Production** in sync without guesswork.
 
 ---
 
-## 2. Solution Overview
+## Contents
 
-**FlagGuard** is a dedicated environment drift detection, guarded feature promotion, and snapshot rollback platform built around a **genuinely self-hosted open-source Flagsmith instance**.
-
-Flagsmith remains the single source of truth for feature flag evaluation and state storage, while FlagGuard’s Node.js + Express MVC backend and MongoDB persistence layer provide:
-
-- Live discovery and normalization of Flagsmith organisations, projects, environments, and feature states.
-- Deterministic 2-way and 3-way configuration drift detection by stable `featureName`.
-- A two-step guarded promotion workflow (Preview → Human Approval → Pre-Change Snapshot → Sequential Flagsmith Write → Live Verification).
-- Conflict-aware rollback from immutable MongoDB snapshots with post-restore Flagsmith verification.
-- Operator RBAC authentication (`admin`, `promoter`, `viewer`) via `HttpOnly` signed cookies and CSRF protection.
-
----
-
-## 3. Key Features
-
-- **Live Self-Hosted Flagsmith Discovery**: Discovers organisations, projects, and environments dynamically via Flagsmith's Management API (with `?project=` resolution and automatic pagination traversal).
-- **2-Way & 3-Way Configuration Drift Detection**: Identifies matching flags, `enabled` state mismatches, remote config value differences, multivariate option/percentage mismatches, archived/type diffs, and missing flags while keeping segment overrides separate from base environment states.
-- **Guarded Safe Promotion**: Generates persisted previews with per-flag risk levels (`low`/`medium`/`high`), validation checks (`valid`/`blocked`), SHA-256 TOCTOU state-hash verification, explicit typed confirmation for protected environments (such as Production), and automatic compensating restoration on partial failures.
-- **Immutable Snapshots & Conflict-Aware Rollback**: Persists full target environment snapshots in MongoDB before any mutation, detects post-snapshot external edits (`409 ROLLBACK_CONFLICT`), preserves original snapshots after rollback, and re-fetches Flagsmith to verify restored values.
-- **Chronological Activity History**: Records previews, approvals, rejections, per-flag promotion results, rollbacks, and RBAC/settings events in MongoDB.
-- **Security & RBAC**: Keeps `FLAGSMITH_API_KEY` strictly on the backend, hashes passwords with `bcryptjs`, enforces JWT `HttpOnly` cookie sessions (`SameSite=Lax`), validates double-submit CSRF tokens, and rejects MongoDB `$`-operator injection.
+- [Why We Built This](#why-we-built-this)
+- [How FlagGuard Uses Flagsmith](#how-flagguard-uses-flagsmith)
+- [What You Can Do in FlagGuard](#what-you-can-do-in-flagguard)
+- [Screenshots](#screenshots)
+- [How It Fits Together](#how-it-fits-together)
+- [What You Need Before Starting](#what-you-need-before-starting)
+- [Fresh Computer Setup Guide](#fresh-computer-setup-guide)
+- [Check That Everything Works](#check-that-everything-works)
+- [Quick Example: Compare, Promote & Roll Back](#quick-example-compare-promote--roll-back)
+- [Roles & Security](#roles--security)
+- [Running Tests](#running-tests)
+- [API Endpoints](#api-endpoints)
+- [Common Setup Fixes](#common-setup-fixes)
+- [Known Limits](#known-limits)
 
 ---
 
-## 4. Architecture Diagram
+## Why We Built This
 
-```text
-+-------------------------------------------------------------------+
-|                        Developer Browser                          |
-|         React 19 + Vite + JSX + ES6+ + CSS3 + Fetch API           |
-|     (Overview, Environments, Compare, Promote, Rollback, Logs)    |
-+---------------------------------+---------------------------------+
-                                  | REST JSON (HttpOnly Cookie + CSRF)
-                                  v
-+-------------------------------------------------------------------+
-|                  FlagGuard Backend (Express MVC)                  |
-|  Routes -> Middleware (Auth, CSRF, Rate Limit, Joi Validate)      |
-|  -> Controllers -> Services (Drift, Promotion, Rollback, Client)  |
-|  -> Views (JSON Response Envelope)                                |
-+----------------+----------------------------------+---------------+
-                 |                                  |
-                 | Mongoose ODM                     | HTTP + Api-Key
-                 v                                  v
-+---------------------------------+  +------------------------------+
-|            MongoDB              |  |    Self-Hosted Flagsmith     |
-| - Users (RBAC + bcryptjs)       |  |    (Docker Compose :8000)    |
-| - EnvironmentSettings           |  |  - Flagsmith API & Dashboard |
-| - EnvironmentSnapshots          |  |  - Task Processor (:8001)    |
-| - Promotions & ActivityLogs     |  |  - PostgreSQL 15.5 (:5432)   |
-+---------------------------------+  +------------------------------+
-```
+When teams test features in Development and Staging, flags get toggled on, remote values get tweaked, and A/B splits get adjusted. Over time, Development, Staging, and Production stop matching.
+
+Fixing this by hand inside a dashboard is risky:
+- You can miss a changed value or toggle the wrong flag in Production.
+- There is no clear preview of what will change before you click save.
+- If a change breaks Production, there is no saved snapshot to undo all modified flags together.
+
+**FlagGuard fixes this.** Flagsmith still stores and evaluates your feature flags. FlagGuard adds a safety layer on top: it compares your environments side by side, asks a human to review and confirm changes, saves a backup snapshot in MongoDB first, applies the update through Flagsmith, checks that the update landed, and lets you undo the release if needed.
 
 ---
 
-## 5. Technology Stack
+## How FlagGuard Uses Flagsmith
 
-| Layer | Technology |
-| :--- | :--- |
-| **Frontend** | React 19, React DOM, JavaScript ES6+, JSX, Vite 6, HTML5, CSS3, Browser Fetch API |
-| **Backend** | Node.js 24, Express.js, JavaScript ES6+ (ESM), Joi, `bcryptjs`, `jsonwebtoken`, `cors`, `dotenv` |
-| **Database** | MongoDB + Mongoose ODM |
-| **External Engine** | Self-Hosted Open-Source Flagsmith (`docker.flagsmith.com/flagsmith/flagsmith:latest`), PostgreSQL 15.5, Docker Compose |
+FlagGuard talks directly to a self-hosted Flagsmith server over Flagsmith's Management API. Nothing is faked or hardcoded.
+
+- **Dynamic Discovery (`backend/services/flagsmith/discoveryService.js`):** Fetches organisations (`/api/v1/organisations/`), projects (`/api/v1/projects/`), and environments (`/api/v1/environments/?project=<id>`), following paginated pages automatically.
+- **Live Flag Reading (`backend/services/flagsmith/flagReaderService.js`):** Fetches project feature definitions and per-environment feature states (`/api/v1/environments/<api_key>/featurestates/`). Segment and identity overrides are tracked separately so base environment comparisons stay accurate.
+- **Safe Writing (`backend/services/flagsmith/flagWriterService.js`):** Sends `PATCH` updates for standard flags and full `PUT` updates when multivariate percentages change (as required by Flagsmith's API). Environments using Flagsmith Feature Versioning v2 are detected and safely blocked from v1 writes.
+- **Post-Change Verification:** After every promotion or rollback, FlagGuard fetches the target environment from Flagsmith again to confirm the live values actually match what was requested.
 
 ---
 
-## 6. Application Screenshots
+## What You Can Do in FlagGuard
 
-### Environment Overview Dashboard
-![FlagGuard Environment Overview](docs/screenshots/overview-dashboard.png)
+- **Overview Dashboard:** See live connection health (MongoDB + Flagsmith), flag counts across Development, Staging, and Production, drift status, and recent actions.
+- **Environment Inspector:** Browse every discovered Flagsmith environment and search live flags, enabled states, values, and multivariate options.
+- **2-Way and 3-Way Compare:** Pick any two environments (or compare three at once) to see which flags **Match**, have a **Mismatch**, or are **Missing**.
+- **Safe Promotion:** Select mismatched flags, review a preview showing old vs new values and risk levels (`low`, `medium`, `high`), type the environment name (for protected environments like `Production`), save a pre-change backup in MongoDB, apply changes, and verify the live result.
+- **Snapshot Rollback:** Preview any saved snapshot, check whether someone edited Flagsmith manually after the snapshot was taken (conflict check), confirm the rollback, restore previous states, and verify Flagsmith again.
+- **Activity History:** View a timestamped log of comparisons, previews, promotions, failures, rollbacks, and user/setting updates.
+- **Role-Based Login:** Separate **Admin**, **Promoter**, and **Viewer** permissions enforced on the backend.
 
-### Configuration Comparison (Live Drift Detection)
+---
+
+## Screenshots
+
+### Overview Dashboard
+![FlagGuard Overview Dashboard](docs/screenshots/overview-dashboard.png)
+
+### Compare Environments (Drift View)
 ![FlagGuard Compare Configurations](docs/screenshots/compare-configurations.png)
 
-### Safe Promotion Preview & Protected Environment Confirmation
-![FlagGuard Promotion Preview](docs/screenshots/safe-promotion-preview.png)
+### Safe Promotion Preview & Confirmation Modal
+![FlagGuard Safe Promotion Preview](docs/screenshots/safe-promotion-preview.png)
 
-![FlagGuard Confirmation Modal](docs/screenshots/promotion-confirmation-modal.png)
+![FlagGuard Protected Confirmation Modal](docs/screenshots/promotion-confirmation-modal.png)
 
 ### Verified Snapshot Rollback
 ![FlagGuard Verified Rollback](docs/screenshots/rollback-verified.png)
 
 ---
 
-## 7. Prerequisites
+## How It Fits Together
 
-- **Node.js** `>= 20` (tested on Node `v24.18.0` and `npm 11.16.0`)
-- **Docker** & **Docker Compose** (for self-hosted Flagsmith)
-- **MongoDB** `>= 6.0` (tested on local MongoDB `v8.3.8` at `127.0.0.1:27017`)
+```text
++-------------------------------------------------------------------+
+|                        Developer Browser                          |
+|         React 19 + Vite + JSX + ES6+ + CSS3 + Fetch API           |
+|              http://localhost:5173 (FlagGuard UI)                 |
++---------------------------------+---------------------------------+
+                                  | REST JSON (HttpOnly Cookie + CSRF)
+                                  v
++-------------------------------------------------------------------+
+|                  FlagGuard Backend (Express MVC)                  |
+|            http://localhost:5000/api (Node.js + Joi)              |
++----------------+----------------------------------+---------------+
+                 |                                  |
+                 | Mongoose ODM                     | HTTP + Api-Key Header
+                 v                                  v
++---------------------------------+  +------------------------------+
+|            MongoDB              |  |    Self-Hosted Flagsmith     |
+|        127.0.0.1:27017          |  |    http://localhost:8000     |
+| - Users (RBAC + bcryptjs)       |  | - Flagsmith API & UI         |
+| - EnvironmentSettings           |  | - Task Processor (:8001)     |
+| - EnvironmentSnapshots          |  | - PostgreSQL 15.5            |
+| - Promotions & ActivityLogs     |  |   (Docker Compose)           |
++---------------------------------+  +------------------------------+
+```
+
+| Part | Built With |
+| :--- | :--- |
+| **Frontend** | React 19, React DOM, JavaScript (ES6+), JSX, Vite 6, HTML5, CSS3, Fetch API |
+| **Backend** | Node.js, Express.js, JavaScript (ES6+ ESM), Joi, `bcryptjs`, `jsonwebtoken`, `cors`, `dotenv` |
+| **Database** | MongoDB + Mongoose |
+| **Feature Flag Engine** | Self-Hosted Open-Source Flagsmith (`docker.flagsmith.com/flagsmith/flagsmith:latest`) + PostgreSQL 15.5 |
 
 ---
 
-## 8. Self-Hosted Flagsmith Setup
+## What You Need Before Starting
 
-1. Start Flagsmith, PostgreSQL, and the Task Processor using the included Compose configuration:
+On a fresh computer, install these tools first:
+
+1. **Git** — to clone the code.
+2. **Docker Desktop** (Windows/Mac) or **Docker + Docker Compose** (Linux) — to run self-hosted Flagsmith.
+3. **Node.js v20 or newer** (includes `npm`) — to run the FlagGuard backend and frontend.
+4. **MongoDB 6.0 or newer** — to store FlagGuard users, promotion history, snapshots, and logs. *(If you do not want to install MongoDB locally, you can run it in Docker with one command shown in Step 3 below.)*
+
+Quick check in your terminal to confirm they are installed:
+
+```bash
+git --version
+docker --version
+docker compose version
+node -v
+npm -v
+```
+
+*(Note: Make sure Docker Desktop is open and running before you run Docker commands.)*
+
+---
+
+## Fresh Computer Setup Guide
+
+Follow these steps in order. It takes about 5 minutes.
+
+### Step 1: Clone the Repository
+
+```bash
+git clone https://github.com/Prapannacodes/flagguard.git
+cd flagguard
+```
+
+### Step 2: Start Self-Hosted Flagsmith with Docker Compose
+
+1. Start Flagsmith, its Postgres database, and its task worker:
+
    ```bash
-   docker-compose -f docker/flagsmith.docker-compose.yml up -d
+   docker compose -f docker/flagsmith.docker-compose.yml up -d
    ```
-2. Bootstrap the initial Flagsmith admin user, organisation, and project:
+
+   *(If your system uses the older hyphen command, run `docker-compose -f docker/flagsmith.docker-compose.yml up -d`.)*
+
+2. Wait about 20–30 seconds for database migrations to finish, then check container status:
+
    ```bash
-   docker-compose -f docker/flagsmith.docker-compose.yml exec flagsmith flagsmith bootstrap
+   docker compose -f docker/flagsmith.docker-compose.yml ps
    ```
-   Follow the password reset link printed in the command output (or open `http://localhost:8000` in your browser).
-3. In the Flagsmith UI (`http://localhost:8000`):
-   - Create `Development`, `Staging`, and `Production` environments inside your project if not already created.
-   - Navigate to **Organisation Settings → API Access → Create API Key** (Admin permissions) and copy the generated token for your `.env` file.
 
----
+   You should see `flagguard_flagsmith_api`, `flagguard_flagsmith_worker`, and `flagguard_flagsmith_postgres` running (`Up`), and `migrate-db` exited cleanly (`Exited (0)`).
 
-## 9. MongoDB Setup
+3. Create your initial Flagsmith admin user, organisation, and project:
 
-Ensure MongoDB is running locally on `mongodb://127.0.0.1:27017` (or set `MONGODB_URI` in `.env` to your MongoDB connection string).
+   ```bash
+   docker compose -f docker/flagsmith.docker-compose.yml exec flagsmith flagsmith bootstrap
+   ```
 
----
+   The command prints a password-reset URL like:
+   `http://localhost:8000/password-reset/confirm/...`
 
-## 10. Environment Variables
+4. Open that URL in your browser, set your Flagsmith password, and log into **http://localhost:8000**.
 
-Copy `.env.example` to `.env` in the repository root and replace all placeholder values:
+5. Inside the Flagsmith web UI:
+   - Open your project (`FlagGuard Demo`) and make sure you have three environments: **`Development`**, **`Staging`**, and **`Production`**. *(Flagsmith creates `Development` and `Production` automatically; click **Create Environment** in the sidebar to add `Staging` if needed.)*
+   - Go to **Organisation Settings → API Access → Create API Key** (give it **Admin** permission), copy the API key, and keep it handy for Step 4.
 
+### Step 3: Start MongoDB
+
+- **Option A — Local MongoDB installed:** Make sure the MongoDB service is running on `127.0.0.1:27017`.
+- **Option B — No local MongoDB? Run it with Docker:**
+
+  ```bash
+  docker run -d --name flagguard-mongo -p 27017:27017 mongo:7
+  ```
+
+### Step 4: Configure FlagGuard (`.env`)
+
+Copy `.env.example` to `.env` in the main project folder:
+
+**macOS / Linux (`bash`):**
 ```bash
 cp .env.example .env
 ```
 
-Never commit `.env` or real secrets. Key variables in [`.env.example`](.env.example):
+**Windows (`PowerShell`):**
+```powershell
+Copy-Item .env.example .env
+```
 
-| Variable | Description |
-| :--- | :--- |
-| `PORT` | Express backend port (`5000`) |
-| `FRONTEND_ORIGIN` | Allowed Vite/React origin for CORS (`http://localhost:5173`) |
-| `MONGODB_URI` | MongoDB connection string (`mongodb://127.0.0.1:27017/flagguard`) |
-| `JWT_SECRET` | Random secret (`>= 16` chars, recommended 32+ chars) used to sign `HttpOnly` session cookies |
-| `JWT_EXPIRES_IN` | Session expiration duration (e.g. `8h`) |
-| `COOKIE_SAME_SITE` | Session cookie SameSite mode (`lax` default) |
-| `COOKIE_SECURE` | Set `true` behind HTTPS in production; `false` for local HTTP development |
-| `FLAGSMITH_BASE_URL` | Base URL of self-hosted Flagsmith (`http://localhost:8000`) |
-| `FLAGSMITH_API_KEY` | Secret Flagsmith Organisation API Key (backend only, never sent to React) |
-| `FLAGSMITH_TIMEOUT_MS` | Request timeout in milliseconds (`8000`) |
-| `SEED_ADMIN_EMAIL` / `SEED_ADMIN_PASSWORD` | Initial Admin account seeded by `npm run seed` |
-| `SEED_PROMOTER_EMAIL` / `SEED_PROMOTER_PASSWORD` | Initial Promoter account seeded by `npm run seed` |
-| `SEED_VIEWER_EMAIL` / `SEED_VIEWER_PASSWORD` | Initial Viewer account seeded by `npm run seed` |
+Generate a random 64-character string for `JWT_SECRET`:
 
----
+```bash
+node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
+```
 
-## 11. Backend & Frontend Installation
+Open `.env` in any text editor and update these values:
 
-### Backend Installation
+```env
+# Required security & database settings
+MONGODB_URI=mongodb://127.0.0.1:27017/flagguard
+JWT_SECRET=<paste_the_random_string_you_generated>
+
+# Connect FlagGuard to your self-hosted Flagsmith
+FLAGSMITH_BASE_URL=http://localhost:8000
+FLAGSMITH_API_KEY=<paste_your_flagsmith_organisation_api_key>
+
+# Passwords for initial local users (minimum 8 characters each)
+SEED_ADMIN_EMAIL=admin@flagguard.local
+SEED_ADMIN_PASSWORD=<choose_an_admin_password>
+SEED_PROMOTER_EMAIL=promoter@flagguard.local
+SEED_PROMOTER_PASSWORD=<choose_a_promoter_password>
+SEED_VIEWER_EMAIL=viewer@flagguard.local
+SEED_VIEWER_PASSWORD=<choose_a_viewer_password>
+```
+
+> **Important Security Note:** Never commit `.env`, API keys, or real passwords to GitHub. `.env` is already listed in `.gitignore`. Keep only placeholder text inside `.env.example`.
+
+### Step 5: Install Dependencies and Seed Login Accounts
+
+**Backend setup + user seed:**
 ```bash
 cd backend
 npm install
 npm run seed
 ```
 
-### Frontend Installation
+You should see a JSON summary showing `admin`, `promoter`, and `viewer` accounts created. *(Any role whose `SEED_*_PASSWORD` was left empty is skipped safely.)*
+
+**Frontend setup:**
 ```bash
-cd frontend
+cd ../frontend
 npm install
+cd ..
 ```
 
----
+### Step 6: Start FlagGuard
 
-## 12. How to Run the Application
+Open **two terminal windows** in the project root folder:
 
-1. Ensure Flagsmith (`http://localhost:8000`) and MongoDB (`127.0.0.1:27017`) are running.
-2. Start the Express backend:
-   ```bash
-   cd backend
-   npm run dev
-   ```
-3. In a second terminal, start the Vite React frontend:
-   ```bash
-   cd frontend
-   npm run dev
-   ```
-4. Open `http://localhost:5173` in your browser and sign in with one of your seeded accounts.
+**Terminal 1 — Backend API (`http://localhost:5000`):**
+```bash
+cd backend
+npm run dev
+```
 
-To create a production frontend bundle:
+**Terminal 2 — Frontend UI (`http://localhost:5173`):**
 ```bash
 cd frontend
-npm run build
+npm run dev
 ```
 
 ---
 
-## 13. Express API Documentation
+## Check That Everything Works
 
-All API responses return `{ "success": true, "data": ... }` or `{ "success": false, "error": { "code": "...", "message": "..." } }`. Detailed request/response payloads are documented in [`docs/FRONTEND_DATA_CONTRACT.md`](docs/FRONTEND_DATA_CONTRACT.md).
+1. **Test the backend health endpoint** in a third terminal or browser:
+   Open **http://localhost:5000/api/health** (or run `curl http://localhost:5000/api/health`).
 
-| Method & Endpoint | Role Required | Description |
-| :--- | :--- | :--- |
-| `GET /api/health` | Public | Express, MongoDB, and Flagsmith connectivity check |
-| `POST /api/auth/login` | Public | Verifies credentials, sets `HttpOnly` `fg_session` and `fg_csrf` cookies |
-| `POST /api/auth/logout` | Authenticated | Logs out and clears session + CSRF cookies |
-| `GET /api/auth/me` | Authenticated | Returns active operator profile and CSRF token |
-| `GET /api/environments` | Any Role | Discovers Flagsmith orgs, projects, environments, and flag counts |
-| `GET /api/flags/:environmentId` | Any Role | Returns live normalized flags for an environment |
-| `GET /api/compare` | Any Role | `?source=id1&target=id2` (2-way) or `?environments=id1,id2,id3` (3-way) |
-| `GET /api/promotions` | Any Role | Lists persisted promotion previews and executions |
-| `POST /api/promotions/preview` | `admin`, `promoter` | Generates and persists a validated promotion plan with risk & hashes |
-| `POST /api/promotions/apply` | `admin`, `promoter` | Re-checks target state, saves snapshot, writes Flagsmith, verifies result |
-| `GET /api/snapshots` | Any Role | Lists saved MongoDB snapshots |
-| `GET /api/snapshots/:snapshotId` | Any Role | Returns full snapshot payload |
-| `POST /api/rollback/:snapshotId` | `admin`, `promoter` | `confirm: false` previews diff/conflicts; `confirm: true` restores & verifies |
-| `GET /api/history` | Any Role | Paginated, filterable audit timeline |
-| `GET /api/users`, `POST /api/users`, `PATCH /api/users/:id` | `admin` | RBAC operator management |
-| `GET /api/settings/environments`, `PATCH /api/settings/environments/:environmentId` | `admin` | Configure environment stage & protected confirmation lock |
+   You want to see `"status": "ok"` and both dependencies connected:
+   ```json
+   {
+     "success": true,
+     "data": {
+       "service": "flagguard-backend",
+       "status": "ok",
+       "dependencies": {
+         "database": { "connected": true, "state": "connected" },
+         "flagsmith": { "configured": true, "reachable": true, "status": "connected", "organisationCount": 1 }
+       }
+     }
+   }
+   ```
 
----
+2. **Open FlagGuard in your browser:**
+   - **FlagGuard App:** **http://localhost:5173**
+   - **Flagsmith Dashboard (for comparison):** **http://localhost:8000**
 
-## 14. Security Considerations
-
-- **Secret Isolation**: `FLAGSMITH_API_KEY`, `JWT_SECRET`, and `passwordHash` remain strictly server-side and are redacted from error messages and logs.
-- **Authentication & CSRF**: Session JWTs reside in `HttpOnly` cookies (never in `localStorage`); state-changing requests require a matching `X-CSRF-Token` header verified with `crypto.timingSafeEqual`.
-- **Role Enforcement**: Every endpoint enforces RBAC server-side (`admin`, `promoter`, `viewer`).
-- **TOCTOU & Duplicate Execution Guards**: Atomic status transitions (`previewed` → `applying`) prevent double approvals; live target re-hashing rejects stale previews (`409 STALE_PREVIEW`).
-- **Input & Query Hardening**: Joi schemas validate bodies, params, and query parameters while rejecting prototype-pollution and `$`-prefixed MongoDB operator keys.
-- **Rate Limiting**: In-memory rate limiters guard login, promotion, and rollback routes with bounded bucket pruning.
+3. On the FlagGuard Login page, confirm the two top status dots show **MongoDB Connected** and **Flagsmith Connected**, then sign in with your `SEED_ADMIN_EMAIL` (`admin@flagguard.local`) and the password you set in `.env`.
 
 ---
 
-## 15. Testing Instructions
+## Quick Example: Compare, Promote & Roll Back
 
-### Offline Unit & Safety Tests (No External DB Required)
+Try this 2-minute walkthrough to see FlagGuard working directly with your local Flagsmith instance:
+
+### 1. Create a Real Configuration Difference in Flagsmith
+1. Open **http://localhost:8000** and select your project (`FlagGuard Demo`).
+2. Create a feature named `checkout_banner` with initial value `"off"` (disabled by default).
+3. Switch to **Development** in Flagsmith, turn `checkout_banner` **ON**, and set its value to `"holiday_sale"`.
+4. Leave `checkout_banner` **OFF** (`"off"`) in **Production**.
+
+### 2. Spot the Drift in FlagGuard
+1. Open **http://localhost:5173** and click **Compare** in the left sidebar.
+2. Select **Source:** `Development` and **Target:** `Production`, then click **Compare**.
+3. `checkout_banner` appears as **`MISMATCH`** (`false / "off"` in Production vs `true / "holiday_sale"` in Development).
+
+### 3. Promote Safely to Production
+1. Check the box next to `checkout_banner` and click **Promote Selected**.
+2. On the **Safe Promotion** page, review the change table (previous state, new state, change type, risk level, and validation status).
+3. Click **Apply Approved Promotion**. Because `Production` is protected, type `Production` in the popup box to confirm.
+4. FlagGuard saves a pre-change backup snapshot in MongoDB, pushes the update to Flagsmith, and re-fetches Flagsmith to show **`Target Verified`**.
+5. Refresh Flagsmith at **http://localhost:8000** -> **Production**: `checkout_banner` is now actually **ON** with value `"holiday_sale"`.
+
+### 4. Roll Back from the Saved Snapshot
+1. Click **Rollback** in FlagGuard's left sidebar.
+2. Pick the snapshot created just before the promotion and click **Preview Rollback**.
+3. Confirm the target name (`Production`) and execute the rollback.
+4. FlagGuard restores `checkout_banner` in Flagsmith, verifies the live state (`Restored & Verified`), and keeps the snapshot + audit entry in **Activity History**.
+5. Refresh Flagsmith (`Production`) again — `checkout_banner` is back to **OFF** (`"off"`).
+
+---
+
+## Roles & Security
+
+| Role | What They Can Do |
+| :--- | :--- |
+| **`admin`** | Full access: view dashboards, compare, promote, roll back, manage users, edit environment locks |
+| **`promoter`** | View dashboards, compare environments, preview/apply promotions, run rollbacks (cannot manage users or settings) |
+| **`viewer`** | Read-only access to dashboards, comparisons, snapshots, and activity history |
+
+Key security protections built into the backend:
+- **API Key Isolation:** `FLAGSMITH_API_KEY` stays inside Node.js and is never sent to React or logged in errors.
+- **Session & CSRF Protection:** Login sessions use `HttpOnly` signed JWT cookies (nothing stored in `localStorage` or `sessionStorage`). Write endpoints verify a matching `X-CSRF-Token` header.
+- **Stale State Checks:** Before applying a promotion, FlagGuard hashes the live target state to reject stale previews (`409 STALE_PREVIEW`). Before rolling back, it checks for manual post-snapshot changes (`409 ROLLBACK_CONFLICT`).
+- **Input & Query Checks:** Joi schemas validate bodies, params, and query parameters, and block `$`-prefixed MongoDB operator keys.
+- **Rate Limiting:** Login, promotion, and rollback routes enforce per-window request limits.
+
+---
+
+## Running Tests
+
+### Backend Unit & Safety Tests (No MongoDB Needed)
 ```bash
 cd backend
 npm test
 ```
 
-### Full Backend + Live MongoDB Integration Suite
+### Full Backend + Live MongoDB Integration Tests
+Make sure MongoDB is running first, then set `TEST_MONGODB_URI` to a separate test database:
+
+**macOS / Linux (`bash`):**
 ```bash
 cd backend
 TEST_MONGODB_URI=mongodb://127.0.0.1:27017/flagguard_test npm test
 ```
-*(In PowerShell: `$env:TEST_MONGODB_URI="mongodb://127.0.0.1:27017/flagguard_test"; npm test`)*
+
+**Windows (`PowerShell`):**
+```powershell
+cd backend
+$env:TEST_MONGODB_URI="mongodb://127.0.0.1:27017/flagguard_test"
+npm test
+```
 
 ### Frontend Production Build Check
 ```bash
@@ -259,19 +377,48 @@ npm run build
 
 ---
 
-## 16. Known Limitations
+## API Endpoints
 
-- **Feature Versioning v2 Environments**: Environments with Flagsmith `use_v2_feature_versioning: true` are detected and safely blocked from legacy v1 writes (`V2_VERSIONING_UNSUPPORTED`).
-- **Cross-Project Feature Creation & Segment Overrides**: Missing target features and segment override rules are flagged in comparisons and intentionally blocked from automatic mutation to avoid unintended schema or targeting changes.
-- **Non-Atomic Multi-Flag Upstream Writes**: Flagsmith's Management API updates one `featurestate` per HTTP call; partial failures trigger compensating restoration for already-modified flags and report exact manual recovery status when compensation fails.
-- **Single-Instance In-Memory Rate Limiter**: Rate limiting uses per-process memory buckets suitable for single-node deployments.
+All routes return `{ "success": true, "data": ... }` or `{ "success": false, "error": { "code": "...", "message": "..." } }`. Full schemas are documented in [`docs/FRONTEND_DATA_CONTRACT.md`](docs/FRONTEND_DATA_CONTRACT.md).
+
+| Endpoint | Access | Purpose |
+| :--- | :--- | :--- |
+| `GET /api/health` | Public | Backend, MongoDB, and Flagsmith connectivity check |
+| `POST /api/auth/login` | Public | Signs in user and sets `HttpOnly` session + CSRF cookies |
+| `POST /api/auth/logout` | Logged in | Clears session and CSRF cookies |
+| `GET /api/auth/me` | Logged in | Returns active user role and CSRF token |
+| `GET /api/environments` | Any role | Lists discovered Flagsmith orgs, projects, environments, and flag counts |
+| `GET /api/flags/:environmentId` | Any role | Reads live normalized flags for one environment |
+| `GET /api/compare` | Any role | 2-way (`?source=id1&target=id2`) or 3-way (`?environments=id1,id2,id3`) diff |
+| `POST /api/promotions/preview` | `admin`, `promoter` | Validates selected changes and stores a promotion preview |
+| `POST /api/promotions/apply` | `admin`, `promoter` | Saves snapshot, writes changes to Flagsmith, and verifies result |
+| `GET /api/promotions` | Any role | Lists saved promotion previews and past runs |
+| `GET /api/snapshots` | Any role | Lists pre-promotion backup snapshots |
+| `GET /api/snapshots/:snapshotId` | Any role | Reads one full snapshot |
+| `POST /api/rollback/:snapshotId` | `admin`, `promoter` | `confirm: false` previews conflicts; `confirm: true` restores & verifies |
+| `GET /api/history` | Any role | Filterable audit log of all actions |
+| `GET/POST/PATCH /api/users` | `admin` | Create or update RBAC operator accounts |
+| `GET/PATCH /api/settings/environments` | `admin` | Set environment stage labels and confirmation locks |
 
 ---
 
-## 17. Future Improvements
+## Common Setup Fixes
 
-1. Add native Flagsmith Feature Versioning v2 draft/publish workflow support for v2-enabled environments.
-2. Add deep segment override rule comparison and controlled override promotion.
-3. Add optional Flagsmith webhook receiver (`FLAG_UPDATED`) to surface real-time out-of-band drift alerts.
-4. Support cross-project feature bootstrap with explicit user confirmation.
-5. Add Redis-backed rate limiting and multi-approver (two-person) sign-off for Production promotions.
+- **`flagsmith` container shows `unhealthy` or refuses connection right after `up -d`:** Wait ~20–30 seconds for `migrate-db` to finish first-run migrations, then retry `flagsmith bootstrap`.
+- **Lost the `flagsmith bootstrap` password link:** You can reset the Flagsmith user password directly with:
+  ```bash
+  docker compose -f docker/flagsmith.docker-compose.yml exec flagsmith flagsmith changepassword admin@flagguard.local
+  ```
+- **`/api/health` shows `database.connected: false`:** Start local MongoDB (or run the Docker MongoDB container from Step 3) and double-check `MONGODB_URI` in `.env`.
+- **`/api/health` shows Flagsmith error (`401` / `403`):** Make sure `FLAGSMITH_API_KEY` in `.env` came from **Organisation Settings → API Access** (not an Environment client key) and has **Admin** permissions.
+- **`npm run seed` says `skipped_missing_env`:** Add passwords (at least 8 characters) for `SEED_ADMIN_PASSWORD`, `SEED_PROMOTER_PASSWORD`, and `SEED_VIEWER_PASSWORD` in `.env`, then re-run `npm run seed`.
+- **Port already in use (`5000`, `5173`, or `8000`):** Stop any other process using that port, or change `PORT` in `.env` (keep `frontend/vite.config.js` proxy in sync if you change the backend port).
+
+---
+
+## Known Limits
+
+- **Feature Versioning v2 Environments:** Environments with Flagsmith `use_v2_feature_versioning: true` are detected and blocked from legacy v1 writes (`V2_VERSIONING_UNSUPPORTED`).
+- **Missing Features & Segment Overrides:** Missing target features and segment override rules are highlighted in comparisons and blocked from silent writes so existing targeting rules are never altered by accident.
+- **Non-Atomic Multi-Flag Writes:** Flagsmith updates one feature state per API request. If a multi-flag promotion fails midway, FlagGuard attempts compensating rollbacks on earlier flags and reports exact per-flag status.
+- **Single-Node Rate Limiter:** Request limits use in-memory storage suited for single-instance hosting rather than multi-node Redis clusters.
