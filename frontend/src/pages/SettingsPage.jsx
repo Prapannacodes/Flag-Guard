@@ -186,7 +186,9 @@ docker compose --env-file .env -f docker/flagsmith.docker-compose.yml exec flags
 
       {!isAdmin ? (
         <div className="banner banner-warning">
-          Environment protection policies and RBAC user management require the <strong>Admin</strong> role.
+          <span>
+            Environment protection policies and RBAC user management require the <strong>Admin</strong> role.
+          </span>
         </div>
       ) : (
         <>
