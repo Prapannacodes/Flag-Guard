@@ -1,0 +1,26 @@
+# Environment variables (never commit real secrets)
+.env
+.env.*
+!.env.example
+backend/.env
+frontend/.env
+
+# Dependencies
+node_modules/
+backend/node_modules/
+frontend/node_modules/
+
+# Build & logs
+dist/
+build/
+*.log
+npm-debug.log*
+
+# OS & editor
+.DS_Store
+Thumbs.db
+.vscode/
+
+# Personal study PDFs (keep out of public repo)
+FlagGuard_Complete_Hinglish_Study_Material.pdf
+FlagGuard_Hinglish_Preparation_Guide.pdf

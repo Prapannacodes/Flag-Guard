@@ -1,0 +1,71 @@
+# Local self-hosted Open Source Flagsmith stack (matches official Flagsmith/flagsmith docker-compose.yml)
+# Usage:
+#   docker-compose -f docker/flagsmith.docker-compose.yml up -d
+#   docker-compose -f docker/flagsmith.docker-compose.yml exec flagsmith flagsmith bootstrap
+# Flagsmith UI & Management API will be available at http://localhost:8000
+
+x-flagsmith-env: &flagsmith-env
+  DATABASE_URL: postgresql://postgres:${FLAGSMITH_POSTGRES_PASSWORD:-flagsmith_local_pg}@postgres:5432/flagsmith
+  USE_POSTGRES_FOR_ANALYTICS: 'true'
+  ENVIRONMENT: production
+  DJANGO_ALLOWED_HOSTS: '*'
+  FLAGSMITH_DOMAIN: localhost:8000
+  DJANGO_SECRET_KEY: ${FLAGSMITH_DJANGO_SECRET_KEY:-replace-with-local-django-secret-key}
+  WAREHOUSE_CREDENTIALS_SECRET: ${FLAGSMITH_WAREHOUSE_SECRET:-replace-with-local-warehouse-secret}
+  TASK_RUN_METHOD: TASK_PROCESSOR
+  ALLOW_ADMIN_INITIATION_VIA_CLI: 'true'
+  ADMIN_EMAIL: ${FLAGSMITH_ADMIN_EMAIL:-admin@flagguard.local}
+  ORGANISATION_NAME: ${FLAGSMITH_ORG_NAME:-FlagGuard Org}
+  PROJECT_NAME: ${FLAGSMITH_PROJECT_NAME:-FlagGuard Demo}
+
+services:
+  postgres:
+    image: postgres:15.5-alpine
+    restart: unless-stopped
+    container_name: flagguard_flagsmith_postgres
+    environment:
+      POSTGRES_PASSWORD: ${FLAGSMITH_POSTGRES_PASSWORD:-flagsmith_local_pg}
+      POSTGRES_DB: flagsmith
+    volumes:
+      - flagsmith_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -d flagsmith -U postgres']
+      interval: 3s
+      timeout: 3s
+      retries: 20
+      start_period: 15s
+
+  migrate-db:
+    image: docker.flagsmith.com/flagsmith/flagsmith:latest
+    command: ['migrate']
+    environment: *flagsmith-env
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  flagsmith:
+    image: docker.flagsmith.com/flagsmith/flagsmith:latest
+    restart: unless-stopped
+    container_name: flagguard_flagsmith_api
+    command: ['serve']
+    environment: *flagsmith-env
+    ports:
+      - '8000:8000'
+    depends_on:
+      migrate-db:
+        condition: service_completed_successfully
+
+  flagsmith-task-processor:
+    image: docker.flagsmith.com/flagsmith/flagsmith:latest
+    restart: unless-stopped
+    container_name: flagguard_flagsmith_worker
+    command: ['run-task-processor']
+    environment: *flagsmith-env
+    ports:
+      - '8001:8000'
+    depends_on:
+      migrate-db:
+        condition: service_completed_successfully
+
+volumes:
+  flagsmith_pgdata:
